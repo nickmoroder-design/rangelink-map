@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RangeLink map</title>
+<style>
+  :root{--ice:#e9f0f3;--line:#c5d3da;--ink:#10242e;--dim:#4d6570;--card:#fff;--you:#10242e;
+    /* same meanings as the Sentry and X1 lights: blue armed, green strike (amber/red on a low/critical battery), purple muted */
+    --armed:#0a3cff;--strike:#00a03c;--low:#d97700;--crit:#d3111a;--muted:#9a1fc4}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;background:var(--ice);color:var(--ink);font:17px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{display:flex;gap:10px;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;background:var(--card);border-bottom:1px solid var(--line)}
+  h1{font-size:19px;margin:0}
+  #status{color:var(--dim);font-size:15px;flex:1;min-width:0}
+  button{font:inherit;font-weight:600;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:#fff;cursor:pointer}
+  button.plain{background:transparent;color:var(--ink);border-color:var(--line)}
+  button:focus-visible{outline:3px solid var(--armed);outline-offset:2px}
+  #alarm{background:var(--strike);color:#fff;font-size:24px;font-weight:700;padding:12px 16px}
+  #map{flex:1;min-height:220px;position:relative;overflow:hidden}
+  svg{position:absolute;inset:0;width:100%;height:100%}
+  #note{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--dim)}
+  #note p{margin:0;max-width:34ch}
+  ul{list-style:none;margin:0;padding:0 16px calc(8px + env(safe-area-inset-bottom));max-height:46%;overflow:auto;background:var(--card);border-top:1px solid var(--line)}
+  li{display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+  li:last-child{border:0}
+  .num{width:40px;height:40px;border-radius:50%;background:var(--c);color:#fff;font-weight:700;display:grid;place-items:center}
+  .away .num{background:#fff;color:var(--c);border:2px dashed var(--c)}
+  .warn{color:var(--crit);font-weight:600} .low{color:#9a5400;font-weight:600}
+  .beat{animation:beat .9s ease-in-out infinite alternate}
+  @keyframes beat{to{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.beat{animation:none}}
+  .sub{color:var(--dim);font-size:15px}
+  .far{text-align:right;font-variant-numeric:tabular-nums} .far b{font-size:20px;color:var(--ink)}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>RangeLink</h1><div id="status" role="status">Not connected</div><button id="go">Connect</button></header>
+<div id="alarm" role="alert" hidden></div>
+<main id="map"><svg id="svg" aria-label="Map of holes, north up"></svg>
+  <div id="note"><p id="msg">Connect to your X1 to see your holes.</p><button id="demo" class="plain">Show a demo</button></div></main>
+<ul id="list" hidden></ul>
+<script>
+const SVC='8f1d0001-5a4e-4c52-9b7e-52616e67654c', ROS='8f1d0002-5a4e-4c52-9b7e-52616e67654c';
+const LIVE=1,FLAG=2,MUTED=4,LOST=8,OFF=16,ASIDE=32,HOLE=64,ARMED=128;
+const $=id=>document.getElementById(id);
+let nodes=new Map(), me=null, dev=null, linked=false, x1=null, watching=false;
+
+// 20-byte records, little-endian
+function take(v){
+  const t=v.getUint8(0);
+  if(t===2){ if(v.getUint8(1)!==1){ say('This X1 needs a newer version of this page.'); return; }
+    const n=v.getUint8(2); for(const k of nodes.keys()) if(k>=n) nodes.delete(k);
+    x1={pct:v.getUint8(3)}; }
+  else if(t===1){ const age=v.getUint16(16,true), tmp=v.getInt16(6,true), st=v.getUint8(3);
+    nodes.set(v.getUint8(1),{slot:v.getUint8(2),st,batt:v.getUint8(4),lvl:v.getUint8(5),temp:tmp===0x7fff?null:tmp/10,
+      lat:st&HOLE?v.getInt32(8,true)/1e7:null, lon:st&HOLE?v.getInt32(12,true)/1e7:null, heard:age===0xffff?null:Date.now()-age*1000}); }
+  draw();
+}
+function say(s){ $('status').textContent=s; }
+async function connect(){
+  if(!navigator.bluetooth){ $('msg').textContent='This browser can\'t use Bluetooth. On a computer, open this page in Edge or Chrome. On an iPhone, open it in the Bluefy app.'; return; }
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+    dev.addEventListener('gattserverdisconnected',()=>{ if(!linked) return; linked=false; say('Lost the X1. Reconnecting'); draw(); again(); });   // never got in = not paired: say so, don't hammer it
+    nodes.clear(); me=null; x1=null;                        // drop any demo data
+    locate(); await link();
+  }catch(e){ if(e.name!=='NotFoundError') fail(e); }
+}
+async function link(){
+  say('Connecting');
+  const s=await dev.gatt.connect(), c=await (await s.getPrimaryService(SVC)).getCharacteristic(ROS);
+  c.addEventListener('characteristicvaluechanged',e=>take(e.target.value));
+  say('Waiting for pairing. Accept the prompt if your phone or computer shows one'); await c.readValue();      // the read is what starts pairing on a new phone
+  await c.startNotifications();
+  linked=true; draw();
+}
+function fail(e){ console.error(e); say('Not connected');
+  $('msg').textContent='Couldn\'t open the X1\'s data. If this is a new phone or computer, hold the X1 button until it turns amber, let go, then tap it once. You have 2 minutes to connect and accept the pairing prompt.'; }
+let trying=false;
+async function again(){ if(trying) return; trying=true;
+  while(!linked){ await new Promise(r=>setTimeout(r,3000)); try{ await link(); }catch(e){ say('Lost the X1. Reconnecting'); } } trying=false; }
+function locate(){ if(watching||!navigator.geolocation) return; watching=true;
+  navigator.geolocation.watchPosition(p=>{ me={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy}; draw(); },()=>{ me=null; draw(); },{enableHighAccuracy:true,maximumAge:2000}); }
+
+const M=111320, rad=Math.PI/180;
+function offset(a,b){ return {x:(b.lon-a.lon)*M*Math.cos(a.lat*rad), y:(b.lat-a.lat)*M}; }
+function away(n){ if(!me||n.lat===null) return null; const o=offset(me,n), m=Math.hypot(o.x,o.y), ft=m*3.28084;
+  const dir=['N','NE','E','SE','S','SW','W','NW'][Math.round(((Math.atan2(o.x,o.y)/rad+360)%360)/45)%8];
+  return {m,dir,text:ft<1000?Math.round(ft/5)*5+' ft':(ft/5280).toFixed(2)+' mi'}; }
+function kind(n){ return n.st&FLAG?(n.st&MUTED?'muted':'up'):(!(n.st&LIVE)||n.st&(LOST|OFF|ASIDE))?'away':'ok'; }
+function color(n){ const k=kind(n); return k==='up'?['var(--strike)','var(--low)','var(--crit)'][n.lvl]||'var(--strike)':k==='muted'?'var(--muted)':k==='ok'?'var(--armed)':n.st&LOST&&!(n.st&(OFF|ASIDE))?'var(--crit)':'var(--dim)'; }
+function words(n){ return n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Watching':'Getting ready'; }
+function since(t){ const s=Math.max(0,(Date.now()-t)/1000); return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago'; }
+const label=n=>n.slot||'?';
+
+function draw(){
+  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null);
+  const up=all.filter(n=>kind(n)==='up');
+  $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(n=>'Sentry '+label(n)).join(', '):'';
+  if(linked) say('Connected'+(x1?', X1 battery '+x1.pct+'%':''));
+  $('go').hidden=linked||trying;
+  $('note').hidden=holes.length>0;
+  if(!holes.length&&linked) $('msg').textContent='No holes saved yet. Tap a Sentry\'s button while you stand next to it with the X1.';
+  $('demo').hidden=linked;
+  $('list').hidden=!all.length;
+  $('list').innerHTML=all.map(n=>{ const a=away(n), bits=[];
+    if(n.st&LIVE){ bits.push(`<span class="${n.lvl===2?'warn':n.lvl===1?'low':''}">${n.batt}% battery</span>`); if(n.temp!==null) bits.push(Math.round(n.temp*9/5+32)+'&deg;F'); bits.push('heard '+since(n.heard)); }
+    return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${words(n)}</b><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
+  plot(holes);
+}
+function plot(holes){
+  const svg=$('svg'); if(!holes.length){ svg.innerHTML=''; return; }
+  const W=svg.clientWidth,H=svg.clientHeight, o=holes[0];
+  const pts=holes.map(n=>({n,...offset(o,n)}));
+  // Only fit "you" when you're near the holes; from home it would squash them into one dot.
+  const mine=me&&offset(o,me), near=mine&&Math.hypot(mine.x,mine.y)<3000, fit=near?[...pts,mine]:pts;
+  const xs=fit.map(p=>p.x), ys=fit.map(p=>p.y), cx=(Math.min(...xs)+Math.max(...xs))/2, cy=(Math.min(...ys)+Math.max(...ys))/2;
+  const pad=52, k=Math.min((W-2*pad)/Math.max(30,Math.max(...xs)-Math.min(...xs)),(H-2*pad)/Math.max(30,Math.max(...ys)-Math.min(...ys)));
+  const X=p=>W/2+(p.x-cx)*k, Y=p=>H/2-(p.y-cy)*k;
+  const ft=k/3.28084, step=[10,20,50,100,200,500,1000,2000,5000].find(s=>s*ft>=70)||5000, g=step*ft;
+  let s='';
+  for(let x=W/2%g;x<W;x+=g) s+=`<path d="M${x} 0V${H}" stroke="var(--line)"/>`;
+  for(let y=H/2%g;y<H;y+=g) s+=`<path d="M0 ${y}H${W}" stroke="var(--line)"/>`;
+  s+=`<text x="12" y="${H-12}" font-size="14" fill="var(--dim)">Squares are ${step} ft</text><text x="${W-14}" y="24" text-anchor="end" font-size="15" font-weight="700" fill="var(--dim)">N &uarr;</text>`;
+  if(near){ const r=Math.max(0,me.acc*k);
+    s+=`<circle cx="${X(mine)}" cy="${Y(mine)}" r="${r}" fill="var(--you)" opacity=".12"/><circle cx="${X(mine)}" cy="${Y(mine)}" r="9" fill="var(--you)" stroke="#fff" stroke-width="3"/><text x="${X(mine)}" y="${Y(mine)+27}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--you)">You</text>`; }
+  for(const p of pts.slice().reverse()){ const t=kind(p.n), out=t==='away', c=color(p.n), r=t==='up'?23:18;
+    if(t==='up') s+=`<circle class="beat" cx="${X(p)}" cy="${Y(p)}" r="34" fill="${c}" fill-opacity=".45"/>`;
+    s+=`<circle cx="${X(p)}" cy="${Y(p)}" r="${r}" fill="${out?'#fff':c}" stroke="${out?c:'#fff'}" stroke-width="3" ${out?'stroke-dasharray="5 4"':''}/><text x="${X(p)}" y="${Y(p)+6}" text-anchor="middle" font-size="18" font-weight="700" fill="${out?c:'#fff'}">${label(p.n)}</text>`; }
+  svg.innerHTML=s;
+}
+function demo(){                                            // made-up spot; runs through the real decoder
+  const at=(x,y)=>[46.2+y/M,-93.65+x/(M*Math.cos(46.2*rad))];
+  const rec=(i,slot,st,batt,lvl,t,x,y,age)=>{ const v=new DataView(new ArrayBuffer(20)),[la,lo]=at(x,y);
+    v.setUint8(0,1);v.setUint8(1,i);v.setUint8(2,slot);v.setUint8(3,st);v.setUint8(4,batt);v.setUint8(5,lvl);v.setInt16(6,t,true);v.setInt32(8,Math.round(la*1e7),true);v.setInt32(12,Math.round(lo*1e7),true);v.setUint16(16,age,true); take(v); };
+  const [la,lo]=at(-5,-30); me={lat:la,lon:lo,acc:5};
+  rec(0,1,LIVE|HOLE|ARMED,88,0,-62,-60,20,140); rec(1,3,LIVE|HOLE|FLAG|ARMED,95,0,-58,35,48,4); rec(2,4,LIVE|HOLE|LOST,21,1,-70,70,-25,2000); rec(3,5,HOLE,0,0,0x7fff,-35,-50,0xffff);
+  say('Demo, not your holes');
+}
+$('go').onclick=connect; $('demo').onclick=demo; addEventListener('resize',draw); setInterval(()=>{ if(nodes.size) draw(); },10000);
+if(location.hash==='#demo') demo();
+</script>
+</body>
+</html>
