@@ -20,6 +20,10 @@
   #alarm{background:var(--strike);color:#fff;font-size:24px;font-weight:700;padding:12px 16px}
   #map{flex:1;min-height:220px;position:relative;overflow:hidden}
   svg{position:absolute;inset:0;width:100%;height:100%}
+  #tools{position:absolute;right:12px;bottom:12px;display:flex;gap:8px}
+  #tools button{background:var(--card);padding:0 14px;min-width:44px}
+  #sat[aria-pressed=true]{background:var(--ink);color:#fff}
+  #over text{paint-order:stroke} .sat #over .lab{stroke:var(--ink);stroke-width:3px;fill:#fff;font-weight:700}
   #note{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:24px;color:var(--dim)}
   #note p{margin:0;max-width:34ch}
   ul{list-style:none;margin:0;padding:0 16px calc(8px + env(safe-area-inset-bottom));max-height:46%;overflow:auto;background:var(--card);border-top:1px solid var(--line)}
@@ -39,7 +43,8 @@
 <body>
 <header><h1>RangeLink</h1><div id="status" role="status">Not connected</div><button id="go">Connect</button></header>
 <div id="alarm" role="alert" hidden></div>
-<main id="map"><svg id="svg" aria-label="Map of holes, north up"></svg>
+<main id="map"><svg id="svg" aria-label="Map of holes, north up"><g id="tiles"></g><g id="over"></g></svg>
+  <div id="tools" hidden><button id="sat" class="plain" aria-pressed="false">Satellite</button><button id="in" class="plain" aria-label="Zoom in">+</button><button id="out" class="plain" aria-label="Zoom out">&minus;</button></div>
   <div id="note"><p id="msg">Connect to your X1 to see your holes.</p><button id="demo" class="plain">Show a demo</button></div></main>
 <ul id="list" hidden></ul>
 <script>
@@ -111,29 +116,52 @@ function draw(){
     return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${words(n)}</b><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
   plot(holes);
 }
+// Satellite pictures: USGS, public domain, US only. Asking for them tells USGS roughly where the holes are, so they stay
+// off until the button is pressed. No signal = no pictures, and the plain grid still works.
+const TILE='https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/', TILE_MAX=16;
+let sat=false, zoom=1; try{ sat=localStorage.getItem('sat')==='1'; }catch(e){}
+const shown=new Map();
+function tiles(o,X,Y,k,cx,cy,W,H){
+  const g=$('tiles'), want=new Set();
+  if(sat){
+    const z=Math.max(3,Math.min(TILE_MAX,Math.ceil(Math.log2(156543*Math.cos(o.lat*rad)*k)))), n=2**z;
+    const lonAt=x=>o.lon+x/(M*Math.cos(o.lat*rad)), latAt=y=>o.lat+y/M;
+    const tx=lon=>(lon+180)/360*n, ty=lat=>(1-Math.asinh(Math.tan(lat*rad))/Math.PI)/2*n;
+    const at=(x,y)=>offset(o,{lon:x/n*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*y/n)))/rad});
+    for(let x=Math.floor(tx(lonAt(cx-W/2/k)));x<=tx(lonAt(cx+W/2/k));x++) for(let y=Math.floor(ty(latAt(cy+H/2/k)));y<=ty(latAt(cy-H/2/k));y++){
+      const id=z+'/'+y+'/'+x, a=at(x,y), b=at(x+1,y+1); want.add(id);
+      let im=shown.get(id); if(!im){ im=document.createElementNS('http://www.w3.org/2000/svg','image'); im.setAttribute('href',TILE+id); im.setAttribute('preserveAspectRatio','none'); im.onerror=()=>{ im.remove(); shown.delete(id); }; g.append(im); shown.set(id,im); }
+      im.setAttribute('x',X(a)); im.setAttribute('y',Y(a)); im.setAttribute('width',X(b)-X(a)+.5); im.setAttribute('height',Y(b)-Y(a)+.5); }
+  }
+  for(const [id,im] of shown) if(!want.has(id)){ im.remove(); shown.delete(id); }
+}
 function plot(holes){
-  const svg=$('svg'); if(!holes.length){ svg.innerHTML=''; return; }
+  $('tools').hidden=!holes.length; $('map').classList.toggle('sat',sat); $('sat').setAttribute('aria-pressed',sat);
+  const svg=$('svg'), over=$('over'); if(!holes.length){ over.innerHTML=''; $('tiles').innerHTML=''; shown.clear(); return; }
   const W=svg.clientWidth,H=svg.clientHeight, o=holes[0];
   const pts=holes.map(n=>({n,...offset(o,n)}));
   // Only fit "you" when you're near the holes; from home it would squash them into one dot.
   const mine=me&&offset(o,me), near=mine&&Math.hypot(mine.x,mine.y)<3000, fit=near?[...pts,mine]:pts;
   const xs=fit.map(p=>p.x), ys=fit.map(p=>p.y), cx=(Math.min(...xs)+Math.max(...xs))/2, cy=(Math.min(...ys)+Math.max(...ys))/2;
-  const pad=52, k=Math.min((W-2*pad)/Math.max(30,Math.max(...xs)-Math.min(...xs)),(H-2*pad)/Math.max(30,Math.max(...ys)-Math.min(...ys)));
+  const pad=60, k=zoom*Math.min((W-2*pad)/Math.max(30,Math.max(...xs)-Math.min(...xs)),(H-2*pad)/Math.max(30,Math.max(...ys)-Math.min(...ys)));
   const X=p=>W/2+(p.x-cx)*k, Y=p=>H/2-(p.y-cy)*k;
-  const ft=k/3.28084, step=[10,20,50,100,200,500,1000,2000,5000].find(s=>s*ft>=70)||5000, g=step*ft;
+  tiles(o,X,Y,k,cx,cy,W,H);
+  const ft=k/3.28084, step=[10,20,50,100,200,500,1000,2000,5000,10000,20000].find(s=>s*ft>=70)||50000, g=step*ft;
   let s='';
-  for(let x=W/2%g;x<W;x+=g) s+=`<path d="M${x} 0V${H}" stroke="var(--line)"/>`;
-  for(let y=H/2%g;y<H;y+=g) s+=`<path d="M0 ${y}H${W}" stroke="var(--line)"/>`;
-  s+=`<text x="12" y="${H-12}" font-size="14" fill="var(--dim)">Squares are ${step} ft</text><text x="${W-14}" y="24" text-anchor="end" font-size="15" font-weight="700" fill="var(--dim)">N &uarr;</text>`;
+  if(!sat){ for(let x=W/2%g;x<W;x+=g) s+=`<path d="M${x} 0V${H}" stroke="var(--line)"/>`; for(let y=H/2%g;y<H;y+=g) s+=`<path d="M0 ${y}H${W}" stroke="var(--line)"/>`; }
+  s+=`<path d="M12 ${H-34}v6h${g}v-6" fill="none" stroke="var(--ink)" stroke-width="${sat?5:0}"/><path d="M12 ${H-34}v6h${g}v-6" fill="none" stroke="${sat?'#fff':'var(--ink)'}" stroke-width="2"/><text class="lab" x="12" y="${H-11}" font-size="14" fill="var(--dim)">${step.toLocaleString('en-US')} ft${sat?' &middot; USGS':''}</text><text class="lab" x="${W-14}" y="24" text-anchor="end" font-size="15" font-weight="700" fill="var(--dim)">N &uarr;</text>`;
   if(near){ const r=Math.max(0,me.acc*k);
-    s+=`<circle cx="${X(mine)}" cy="${Y(mine)}" r="${r}" fill="var(--you)" opacity=".12"/><circle cx="${X(mine)}" cy="${Y(mine)}" r="9" fill="var(--you)" stroke="#fff" stroke-width="3"/><text x="${X(mine)}" y="${Y(mine)+27}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--you)">You</text>`; }
+    s+=`<circle cx="${X(mine)}" cy="${Y(mine)}" r="${r}" fill="var(--you)" opacity=".12"/><circle cx="${X(mine)}" cy="${Y(mine)}" r="9" fill="var(--you)" stroke="#fff" stroke-width="3"/><text class="lab" x="${X(mine)}" y="${Y(mine)+27}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--you)">You</text>`; }
   for(const p of pts.slice().reverse()){ const t=kind(p.n), out=t==='away', c=color(p.n), r=t==='up'?23:18;
     if(t==='up') s+=`<circle class="beat" cx="${X(p)}" cy="${Y(p)}" r="34" fill="${c}" fill-opacity=".45"/>`;
     s+=`<circle cx="${X(p)}" cy="${Y(p)}" r="${r}" fill="${out?'#fff':c}" stroke="${out?c:'#fff'}" stroke-width="3" ${out?'stroke-dasharray="5 4"':''}/><text x="${X(p)}" y="${Y(p)+6}" text-anchor="middle" font-size="18" font-weight="700" fill="${out?c:'#fff'}">${label(p.n)}</text>`; }
-  svg.innerHTML=s;
+  over.innerHTML=s;
 }
+$('sat').onclick=()=>{ sat=!sat; try{ localStorage.setItem('sat',sat?'1':'0'); }catch(e){} draw(); };
+$('in').onclick=()=>{ zoom=Math.min(8,zoom*2); draw(); };
+$('out').onclick=()=>{ zoom=Math.max(1/64,zoom/2); draw(); };
 function demo(){                                            // made-up spot; runs through the real decoder
-  const at=(x,y)=>[46.2+y/M,-93.65+x/(M*Math.cos(46.2*rad))];
+  const at=(x,y)=>[44.9100+y/M,-93.5650+x/(M*Math.cos(44.9100*rad))];
   const rec=(i,slot,st,batt,lvl,t,x,y,age)=>{ const v=new DataView(new ArrayBuffer(20)),[la,lo]=at(x,y);
     v.setUint8(0,1);v.setUint8(1,i);v.setUint8(2,slot);v.setUint8(3,st);v.setUint8(4,batt);v.setUint8(5,lvl);v.setInt16(6,t,true);v.setInt32(8,Math.round(la*1e7),true);v.setInt32(12,Math.round(lo*1e7),true);v.setUint16(16,age,true); take(v); };
   const [la,lo]=at(-5,-30); me={lat:la,lon:lo,acc:5};
@@ -141,7 +169,7 @@ function demo(){                                            // made-up spot; run
   say('Demo, not your holes');
 }
 $('go').onclick=connect; $('demo').onclick=demo; addEventListener('resize',draw); setInterval(()=>{ if(nodes.size) draw(); },10000);
-if(location.hash==='#demo') demo();
+if(location.hash.startsWith('#demo')){ if(location.hash==='#demo-sat'){ sat=true; zoom=1/4; } demo(); }
 </script>
 </body>
 </html>
