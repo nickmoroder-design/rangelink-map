@@ -33,6 +33,7 @@
   .away .num{background:#fff;color:var(--c);border:2px dashed var(--c)}
   .pal .num{background:var(--pal);border-radius:9px}
   button.link{min-height:0;padding:6px 0;margin:-6px 0;border:0;background:none;color:var(--pal);font-size:15px;text-decoration:underline}
+  .state{color:var(--c);font-weight:600;white-space:nowrap}
   .warn{color:var(--crit);font-weight:600} .low{color:#9a5400;font-weight:600}
   .beat{animation:beat .9s ease-in-out infinite alternate}
   @keyframes beat{to{opacity:.35}}
@@ -61,7 +62,7 @@ function take(v){
   if(t===2){ if(v.getUint8(1)!==1){ say('This X1 needs a newer version of this page.'); return; }
     const n=v.getUint8(2); for(const k of nodes.keys()) if(k>=n) nodes.delete(k);
     const w=v.getUint8(10); for(const k of people.keys()) if(k>=w) people.delete(k);
-    x1={pct:v.getUint8(3)}; }
+    x1={pct:v.getUint8(3),net:v.getUint32(6,true)}; }
   else if(t===3) people.set(v.getUint8(1),{self:v.getUint8(2)===1,id:v.getUint16(4,true).toString(16).toUpperCase().padStart(4,'0'),
       lat:v.getInt32(8,true)/1e7,lon:v.getInt32(12,true)/1e7,heard:Date.now()-v.getUint16(16,true)*1000});
   else if(t===1){ const age=v.getUint16(16,true), tmp=v.getInt16(6,true), st=v.getUint8(3);
@@ -102,13 +103,16 @@ function away(n){ const h=here(); if(!h||n.lat===null) return null; const o=offs
   return {m,dir,text:ft<1000?Math.round(ft/5)*5+' ft':(ft/5280).toFixed(2)+' mi'}; }
 function kind(n){ return n.st&FLAG?(n.st&MUTED?'muted':'up'):(!(n.st&LIVE)||n.st&(LOST|OFF|ASIDE))?'away':'ok'; }
 function color(n){ const k=kind(n); return k==='up'?['var(--strike)','var(--low)','var(--crit)'][n.lvl]||'var(--strike)':k==='muted'?'var(--muted)':k==='ok'?'var(--armed)':n.st&LOST&&!(n.st&(OFF|ASIDE))?'var(--crit)':'var(--dim)'; }
-function words(n){ return n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Watching':'Getting ready'; }
+function words(n){ return n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Armed':'Getting ready'; }
 function since(t){ const s=Math.max(0,(Date.now()-t)/1000); return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago'; }
 const label=n=>n.slot||'?';
-// Friends' names live in this browser only, keyed by their X1's id.
-function nameOf(p){ try{ return localStorage.getItem('name-'+p.id)||'X1 '+p.id; }catch(e){ return 'X1 '+p.id; } }
-function rename(id){ const was=nameOf({id}), now=prompt('Who has X1 '+id+'?',was.startsWith('X1 ')?'':was); if(now===null) return;
-  try{ now.trim()?localStorage.setItem('name-'+id,now.trim().slice(0,20)):localStorage.removeItem('name-'+id); }catch(e){} draw(); }
+// Names live in this browser only: friends keyed by their X1's id, Sentries by network + number.
+const stored=k=>{ try{ return localStorage.getItem(k)||''; }catch(e){ return ''; } };
+const nameOf=p=>stored('name-'+p.id)||'X1 '+p.id;
+const sentryKey=n=>'sentry-'+(x1?x1.net:0)+'-'+n.slot, given=n=>n.slot?stored(sentryKey(n)):'', title=n=>given(n)||'Sentry '+label(n);
+function rename(key,what){ const now=prompt('Name for '+what,stored(key)); if(now===null) return;
+  try{ now.trim()?localStorage.setItem(key,now.trim().slice(0,24)):localStorage.removeItem(key); }catch(e){} draw(); }
+const renameBtn=(key,what)=>`<button class="link" data-key="${key}" data-what="${what}">Rename</button>`;
 const safe=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 // No location from the phone? Use this X1's own last position.
 const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
@@ -116,7 +120,7 @@ const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self);
 function draw(){
   const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self);
   const up=all.filter(n=>kind(n)==='up');
-  $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(n=>'Sentry '+label(n)).join(', '):'';
+  $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(title).join(', '):'';
   if(linked) say('Connected'+(x1?', X1 battery '+x1.pct+'%':''));
   $('go').hidden=linked||trying;
   const any=holes.length+pals.length>0;
@@ -125,9 +129,10 @@ function draw(){
   $('demo').hidden=linked;
   $('list').hidden=!all.length&&!pals.length;
   $('list').innerHTML=pals.map(p=>{ const a=away(p);
-    return `<li class="pal"><span class="num">${safe(nameOf(p).replace(/^X1 /,'')[0])}</span><div><b>${safe(nameOf(p))}</b><div class="sub">here ${since(p.heard)} &middot; <button class="link" data-id="${p.id}">Rename</button></div></div><div class="far">${a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('')+all.map(n=>{ const a=away(n), bits=[];
+    return `<li class="pal"><span class="num">${safe(nameOf(p).replace(/^X1 /,'')[0])}</span><div><b>${safe(nameOf(p))}</b><div class="sub">here ${since(p.heard)} &middot; ${renameBtn('name-'+p.id,'X1 '+p.id)}</div></div><div class="far">${a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('')+all.map(n=>{ const a=away(n), bits=[];
     if(n.st&LIVE){ bits.push(`<span class="${n.lvl===2?'warn':n.lvl===1?'low':''}">${n.batt}% battery</span>`); if(n.temp!==null) bits.push(Math.round(n.temp*9/5+32)+'&deg;F'); bits.push('heard '+since(n.heard)); }
-    return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${words(n)}</b><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
+    if(n.slot) bits.push(renameBtn(sentryKey(n),'Sentry '+n.slot));
+    return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${safe(title(n))}</b> <span class="state">${words(n)}</span><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
   plot(holes,pals);
 }
 // Satellite pictures: USGS, public domain, US only. Asking for them tells USGS roughly where the holes are, so they stay
@@ -169,12 +174,13 @@ function plot(holes,pals){
     s+=`<circle cx="${X(mine)}" cy="${Y(mine)}" r="${r}" fill="var(--you)" opacity=".12"/><circle cx="${X(mine)}" cy="${Y(mine)}" r="9" fill="var(--you)" stroke="#fff" stroke-width="3"/><text class="lab" x="${X(mine)}" y="${Y(mine)+27}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--you)">You</text>`; }
   for(const p of pts.slice().reverse()){ const t=kind(p.n), out=t==='away', c=color(p.n), r=t==='up'?23:18;
     if(t==='up') s+=`<circle class="beat" cx="${X(p)}" cy="${Y(p)}" r="34" fill="${c}" fill-opacity=".45"/>`;
-    s+=`<circle cx="${X(p)}" cy="${Y(p)}" r="${r}" fill="${out?'#fff':c}" stroke="${out?c:'#fff'}" stroke-width="3" ${out?'stroke-dasharray="5 4"':''}/><text x="${X(p)}" y="${Y(p)+6}" text-anchor="middle" font-size="18" font-weight="700" fill="${out?c:'#fff'}">${label(p.n)}</text>`; }
+    s+=`<circle cx="${X(p)}" cy="${Y(p)}" r="${r}" fill="${out?'#fff':c}" stroke="${out?c:'#fff'}" stroke-width="3" ${out?'stroke-dasharray="5 4"':''}/><text x="${X(p)}" y="${Y(p)+6}" text-anchor="middle" font-size="18" font-weight="700" fill="${out?c:'#fff'}">${label(p.n)}</text>`;
+    if(given(p.n)) s+=`<text class="lab" x="${X(p)}" y="${Y(p)+(t==='up'?50:36)}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--ink)">${safe(given(p.n))}</text>`; }
   for(const p of mates){ const x=X(p), y=Y(p), n=safe(nameOf(p.p));
     s+=`<rect x="${x-17}" y="${y-17}" width="34" height="34" rx="7" fill="var(--pal)" stroke="#fff" stroke-width="3"/><text x="${x}" y="${y+6}" text-anchor="middle" font-size="18" font-weight="700" fill="#fff">${safe(nameOf(p.p).replace(/^X1 /,'')[0])}</text><text class="lab" x="${x}" y="${y+35}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--pal)">${n}</text>`; }
   over.innerHTML=s;
 }
-$('list').onclick=e=>{ const b=e.target.closest('[data-id]'); if(b) rename(b.dataset.id); };
+$('list').onclick=e=>{ const b=e.target.closest('[data-key]'); if(b) rename(b.dataset.key,b.dataset.what); };
 $('sat').onclick=()=>{ sat=!sat; try{ localStorage.setItem('sat',sat?'1':'0'); }catch(e){} draw(); };
 $('in').onclick=()=>{ zoom=Math.min(8,zoom*2); draw(); };
 $('out').onclick=()=>{ zoom=Math.max(1/64,zoom/2); draw(); };
