@@ -63,8 +63,8 @@ function take(v){
     const n=v.getUint8(2); for(const k of nodes.keys()) if(k>=n) nodes.delete(k);
     const w=v.getUint8(10); for(const k of people.keys()) if(k>=w) people.delete(k);
     x1={pct:v.getUint8(3),net:v.getUint32(6,true)}; }
-  else if(t===3) people.set(v.getUint8(1),{self:v.getUint8(2)===1,id:v.getUint16(4,true).toString(16).toUpperCase().padStart(4,'0'),
-      lat:v.getInt32(8,true)/1e7,lon:v.getInt32(12,true)/1e7,heard:Date.now()-v.getUint16(16,true)*1000});
+  else if(t===3) people.set(v.getUint8(1),{self:!!(v.getUint8(2)&1),batt:v.getUint8(3),id:v.getUint16(4,true).toString(16).toUpperCase().padStart(4,'0'),
+      lat:v.getUint8(2)&2?null:v.getInt32(8,true)/1e7,lon:v.getUint8(2)&2?null:v.getInt32(12,true)/1e7,heard:Date.now()-v.getUint16(16,true)*1000});
   else if(t===1){ const age=v.getUint16(16,true), tmp=v.getInt16(6,true), st=v.getUint8(3);
     nodes.set(v.getUint8(1),{slot:v.getUint8(2),st,batt:v.getUint8(4),lvl:v.getUint8(5),temp:tmp===0x7fff?null:tmp/10,
       lat:st&HOLE?v.getInt32(8,true)/1e7:null, lon:st&HOLE?v.getInt32(12,true)/1e7:null, heard:age===0xffff?null:Date.now()-age*1000}); }
@@ -115,7 +115,7 @@ function rename(key,what){ const now=prompt('Name for '+what,stored(key)); if(no
 const renameBtn=(key,what)=>`<button class="link" data-key="${key}" data-what="${what}">Rename</button>`;
 const safe=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 // No location from the phone? Use this X1's own last position.
-const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
+const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self&&p.lat!==null); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
 
 function draw(){
   const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self);
@@ -123,13 +123,13 @@ function draw(){
   $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(title).join(', '):'';
   if(linked) say('Connected'+(x1?', X1 battery '+x1.pct+'%':''));
   $('go').hidden=linked||trying;
-  const any=holes.length+pals.length>0;
+  const any=holes.length>0||pals.some(p=>p.lat!==null);
   $('note').hidden=any;
   if(!any&&linked) $('msg').textContent='No holes saved yet. Tap a Sentry\'s button while you stand next to it with the X1.';
   $('demo').hidden=linked;
   $('list').hidden=!all.length&&!pals.length;
   $('list').innerHTML=pals.map(p=>{ const a=away(p);
-    return `<li class="pal"><span class="num">${safe(nameOf(p).replace(/^X1 /,'')[0])}</span><div><b>${safe(nameOf(p))}</b><div class="sub">here ${since(p.heard)} &middot; ${renameBtn('name-'+p.id,'X1 '+p.id)}</div></div><div class="far">${a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('')+all.map(n=>{ const a=away(n), bits=[];
+    return `<li class="pal"><span class="num">${safe(nameOf(p).replace(/^X1 /,'')[0])}</span><div><b>${safe(nameOf(p))}</b><div class="sub">${p.batt<=100?`<span class="${p.batt<=6?'warn':p.batt<=23?'low':''}">${p.batt}% battery</span> &middot; `:''}${p.lat===null?'no location yet':'here '+since(p.heard)} &middot; ${renameBtn('name-'+p.id,'X1 '+p.id)}</div></div><div class="far">${a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('')+all.map(n=>{ const a=away(n), bits=[];
     if(n.st&LIVE){ bits.push(`<span class="${n.lvl===2?'warn':n.lvl===1?'low':''}">${n.batt}% battery</span>`); if(n.temp!==null) bits.push(Math.round(n.temp*9/5+32)+'&deg;F'); bits.push('heard '+since(n.heard)); }
     if(n.slot) bits.push(renameBtn(sentryKey(n),'Sentry '+n.slot));
     return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${safe(title(n))}</b> <span class="state">${words(n)}</span><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
@@ -155,6 +155,7 @@ function tiles(o,X,Y,k,cx,cy,W,H){
   for(const [id,im] of shown) if(!want.has(id)){ im.remove(); shown.delete(id); }
 }
 function plot(holes,pals){
+  pals=pals.filter(p=>p.lat!==null);
   const spots=[...holes,...pals], me=here();
   $('tools').hidden=!spots.length; $('map').classList.toggle('sat',sat); $('sat').setAttribute('aria-pressed',sat);
   const svg=$('svg'), over=$('over'); if(!spots.length){ over.innerHTML=''; $('tiles').innerHTML=''; shown.clear(); return; }
@@ -190,7 +191,7 @@ function demo(){                                            // made-up spot; run
     v.setUint8(0,1);v.setUint8(1,i);v.setUint8(2,slot);v.setUint8(3,st);v.setUint8(4,batt);v.setUint8(5,lvl);v.setInt16(6,t,true);v.setInt32(8,Math.round(la*1e7),true);v.setInt32(12,Math.round(lo*1e7),true);v.setUint16(16,age,true); take(v); };
   const [la,lo]=at(-5,-30); me={lat:la,lon:lo,acc:5};
   rec(0,1,LIVE|HOLE|ARMED,88,0,-62,-60,20,140); rec(1,3,LIVE|HOLE|FLAG|ARMED,95,0,-58,35,48,4); rec(2,4,LIVE|HOLE|LOST,21,1,-70,70,-25,2000); rec(3,5,HOLE,0,0,0x7fff,-35,-50,0xffff);
-  { const v=new DataView(new ArrayBuffer(20)),[a,b]=at(85,-75); v.setUint8(0,3);v.setUint8(1,0);v.setUint16(4,0xDA7E,true);v.setInt32(8,Math.round(a*1e7),true);v.setInt32(12,Math.round(b*1e7),true);v.setUint16(16,130,true); take(v); }
+  { const v=new DataView(new ArrayBuffer(20)),[a,b]=at(85,-75); v.setUint8(0,3);v.setUint8(1,0);v.setUint8(3,64);v.setUint16(4,0xDA7E,true);v.setInt32(8,Math.round(a*1e7),true);v.setInt32(12,Math.round(b*1e7),true);v.setUint16(16,130,true); take(v); }
   say('Demo, not your holes');
 }
 $('go').onclick=connect; $('demo').onclick=demo; addEventListener('resize',draw); setInterval(()=>{ if(nodes.size) draw(); },10000);
