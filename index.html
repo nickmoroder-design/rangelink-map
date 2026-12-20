@@ -7,7 +7,7 @@
 <style>
   :root{--ice:#e9f0f3;--line:#c5d3da;--ink:#10242e;--dim:#4d6570;--card:#fff;--you:#10242e;
     /* same meanings as the Sentry and X1 lights: blue armed, green strike (amber/red on a low/critical battery), purple muted */
-    --armed:#0a3cff;--strike:#00a03c;--low:#d97700;--crit:#d3111a;--muted:#9a1fc4}
+    --armed:#0a3cff;--strike:#00a03c;--low:#d97700;--crit:#d3111a;--muted:#9a1fc4;--pal:#00687a}
   *{box-sizing:border-box}
   html,body{height:100%;margin:0}
   body{display:flex;flex-direction:column;background:var(--ice);color:var(--ink);font:17px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -31,6 +31,8 @@
   li:last-child{border:0}
   .num{width:40px;height:40px;border-radius:50%;background:var(--c);color:#fff;font-weight:700;display:grid;place-items:center}
   .away .num{background:#fff;color:var(--c);border:2px dashed var(--c)}
+  .pal .num{background:var(--pal);border-radius:9px}
+  button.link{min-height:0;padding:6px 0;margin:-6px 0;border:0;background:none;color:var(--pal);font-size:15px;text-decoration:underline}
   .warn{color:var(--crit);font-weight:600} .low{color:#9a5400;font-weight:600}
   .beat{animation:beat .9s ease-in-out infinite alternate}
   @keyframes beat{to{opacity:.35}}
@@ -51,14 +53,17 @@
 const SVC='8f1d0001-5a4e-4c52-9b7e-52616e67654c', ROS='8f1d0002-5a4e-4c52-9b7e-52616e67654c';
 const LIVE=1,FLAG=2,MUTED=4,LOST=8,OFF=16,ASIDE=32,HOLE=64,ARMED=128;
 const $=id=>document.getElementById(id);
-let nodes=new Map(), me=null, dev=null, linked=false, x1=null, watching=false;
+let nodes=new Map(), people=new Map(), me=null, dev=null, linked=false, x1=null, watching=false;
 
 // 20-byte records, little-endian
 function take(v){
   const t=v.getUint8(0);
   if(t===2){ if(v.getUint8(1)!==1){ say('This X1 needs a newer version of this page.'); return; }
     const n=v.getUint8(2); for(const k of nodes.keys()) if(k>=n) nodes.delete(k);
+    const w=v.getUint8(10); for(const k of people.keys()) if(k>=w) people.delete(k);
     x1={pct:v.getUint8(3)}; }
+  else if(t===3) people.set(v.getUint8(1),{self:v.getUint8(2)===1,id:v.getUint16(4,true).toString(16).toUpperCase().padStart(4,'0'),
+      lat:v.getInt32(8,true)/1e7,lon:v.getInt32(12,true)/1e7,heard:Date.now()-v.getUint16(16,true)*1000});
   else if(t===1){ const age=v.getUint16(16,true), tmp=v.getInt16(6,true), st=v.getUint8(3);
     nodes.set(v.getUint8(1),{slot:v.getUint8(2),st,batt:v.getUint8(4),lvl:v.getUint8(5),temp:tmp===0x7fff?null:tmp/10,
       lat:st&HOLE?v.getInt32(8,true)/1e7:null, lon:st&HOLE?v.getInt32(12,true)/1e7:null, heard:age===0xffff?null:Date.now()-age*1000}); }
@@ -70,7 +75,7 @@ async function connect(){
   try{
     dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
     dev.addEventListener('gattserverdisconnected',()=>{ if(!linked) return; linked=false; say('Lost the X1. Reconnecting'); draw(); again(); });   // never got in = not paired: say so, don't hammer it
-    nodes.clear(); me=null; x1=null;                        // drop any demo data
+    nodes.clear(); people.clear(); me=null; x1=null;                        // drop any demo data
     locate(); await link();
   }catch(e){ if(e.name!=='NotFoundError') fail(e); }
 }
@@ -92,7 +97,7 @@ function locate(){ if(watching||!navigator.geolocation) return; watching=true;
 
 const M=111320, rad=Math.PI/180;
 function offset(a,b){ return {x:(b.lon-a.lon)*M*Math.cos(a.lat*rad), y:(b.lat-a.lat)*M}; }
-function away(n){ if(!me||n.lat===null) return null; const o=offset(me,n), m=Math.hypot(o.x,o.y), ft=m*3.28084;
+function away(n){ const h=here(); if(!h||n.lat===null) return null; const o=offset(h,n), m=Math.hypot(o.x,o.y), ft=m*3.28084;
   const dir=['N','NE','E','SE','S','SW','W','NW'][Math.round(((Math.atan2(o.x,o.y)/rad+360)%360)/45)%8];
   return {m,dir,text:ft<1000?Math.round(ft/5)*5+' ft':(ft/5280).toFixed(2)+' mi'}; }
 function kind(n){ return n.st&FLAG?(n.st&MUTED?'muted':'up'):(!(n.st&LIVE)||n.st&(LOST|OFF|ASIDE))?'away':'ok'; }
@@ -100,21 +105,30 @@ function color(n){ const k=kind(n); return k==='up'?['var(--strike)','var(--low)
 function words(n){ return n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Watching':'Getting ready'; }
 function since(t){ const s=Math.max(0,(Date.now()-t)/1000); return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago'; }
 const label=n=>n.slot||'?';
+// Friends' names live in this browser only, keyed by their X1's id.
+function nameOf(p){ try{ return localStorage.getItem('name-'+p.id)||'X1 '+p.id; }catch(e){ return 'X1 '+p.id; } }
+function rename(id){ const was=nameOf({id}), now=prompt('Who has X1 '+id+'?',was.startsWith('X1 ')?'':was); if(now===null) return;
+  try{ now.trim()?localStorage.setItem('name-'+id,now.trim().slice(0,20)):localStorage.removeItem('name-'+id); }catch(e){} draw(); }
+const safe=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+// No location from the phone? Use this X1's own last position.
+const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
 
 function draw(){
-  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null);
+  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self);
   const up=all.filter(n=>kind(n)==='up');
   $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(n=>'Sentry '+label(n)).join(', '):'';
   if(linked) say('Connected'+(x1?', X1 battery '+x1.pct+'%':''));
   $('go').hidden=linked||trying;
-  $('note').hidden=holes.length>0;
-  if(!holes.length&&linked) $('msg').textContent='No holes saved yet. Tap a Sentry\'s button while you stand next to it with the X1.';
+  const any=holes.length+pals.length>0;
+  $('note').hidden=any;
+  if(!any&&linked) $('msg').textContent='No holes saved yet. Tap a Sentry\'s button while you stand next to it with the X1.';
   $('demo').hidden=linked;
-  $('list').hidden=!all.length;
-  $('list').innerHTML=all.map(n=>{ const a=away(n), bits=[];
+  $('list').hidden=!all.length&&!pals.length;
+  $('list').innerHTML=pals.map(p=>{ const a=away(p);
+    return `<li class="pal"><span class="num">${safe(nameOf(p).replace(/^X1 /,'')[0])}</span><div><b>${safe(nameOf(p))}</b><div class="sub">here ${since(p.heard)} &middot; <button class="link" data-id="${p.id}">Rename</button></div></div><div class="far">${a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('')+all.map(n=>{ const a=away(n), bits=[];
     if(n.st&LIVE){ bits.push(`<span class="${n.lvl===2?'warn':n.lvl===1?'low':''}">${n.batt}% battery</span>`); if(n.temp!==null) bits.push(Math.round(n.temp*9/5+32)+'&deg;F'); bits.push('heard '+since(n.heard)); }
     return `<li class="${kind(n)}" style="--c:${color(n)}"><span class="num">${label(n)}</span><div><b>${words(n)}</b><div class="sub">${bits.join(' &middot; ')}</div></div><div class="far">${n.lat===null?'<span class="sub">No hole saved</span>':a?`<b>${a.text}</b><div class="sub">${a.dir}</div>`:''}</div></li>`; }).join('');
-  plot(holes);
+  plot(holes,pals);
 }
 // Satellite pictures: USGS, public domain, US only. Asking for them tells USGS roughly where the holes are, so they stay
 // off until the button is pressed. No signal = no pictures, and the plain grid still works.
@@ -128,23 +142,24 @@ function tiles(o,X,Y,k,cx,cy,W,H){
     const lonAt=x=>o.lon+x/(M*Math.cos(o.lat*rad)), latAt=y=>o.lat+y/M;
     const tx=lon=>(lon+180)/360*n, ty=lat=>(1-Math.asinh(Math.tan(lat*rad))/Math.PI)/2*n;
     const at=(x,y)=>offset(o,{lon:x/n*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*y/n)))/rad});
-    for(let x=Math.floor(tx(lonAt(cx-W/2/k)));x<=tx(lonAt(cx+W/2/k));x++) for(let y=Math.floor(ty(latAt(cy+H/2/k)));y<=ty(latAt(cy-H/2/k));y++){
+    for(let x=Math.floor(tx(lonAt(cx-W/2/k)));x<=tx(lonAt(cx+W/2/k));x++) for(let y=Math.floor(ty(latAt(cy+(H/2+30)/k)));y<=ty(latAt(cy-(H/2+30)/k));y++){
       const id=z+'/'+y+'/'+x, a=at(x,y), b=at(x+1,y+1); want.add(id);
       let im=shown.get(id); if(!im){ im=document.createElementNS('http://www.w3.org/2000/svg','image'); im.setAttribute('href',TILE+id); im.setAttribute('preserveAspectRatio','none'); im.onerror=()=>{ im.remove(); shown.delete(id); }; g.append(im); shown.set(id,im); }
       im.setAttribute('x',X(a)); im.setAttribute('y',Y(a)); im.setAttribute('width',X(b)-X(a)+.5); im.setAttribute('height',Y(b)-Y(a)+.5); }
   }
   for(const [id,im] of shown) if(!want.has(id)){ im.remove(); shown.delete(id); }
 }
-function plot(holes){
-  $('tools').hidden=!holes.length; $('map').classList.toggle('sat',sat); $('sat').setAttribute('aria-pressed',sat);
-  const svg=$('svg'), over=$('over'); if(!holes.length){ over.innerHTML=''; $('tiles').innerHTML=''; shown.clear(); return; }
-  const W=svg.clientWidth,H=svg.clientHeight, o=holes[0];
-  const pts=holes.map(n=>({n,...offset(o,n)}));
+function plot(holes,pals){
+  const spots=[...holes,...pals], me=here();
+  $('tools').hidden=!spots.length; $('map').classList.toggle('sat',sat); $('sat').setAttribute('aria-pressed',sat);
+  const svg=$('svg'), over=$('over'); if(!spots.length){ over.innerHTML=''; $('tiles').innerHTML=''; shown.clear(); return; }
+  const W=svg.clientWidth,H=svg.clientHeight, o=spots[0];
+  const pts=holes.map(n=>({n,...offset(o,n)})), mates=pals.map(p=>({p,...offset(o,p)}));
   // Only fit "you" when you're near the holes; from home it would squash them into one dot.
-  const mine=me&&offset(o,me), near=mine&&Math.hypot(mine.x,mine.y)<3000, fit=near?[...pts,mine]:pts;
+  const mine=me&&offset(o,me), near=mine&&Math.hypot(mine.x,mine.y)<3000, fit=[...pts,...mates,...(near?[mine]:[])];
   const xs=fit.map(p=>p.x), ys=fit.map(p=>p.y), cx=(Math.min(...xs)+Math.max(...xs))/2, cy=(Math.min(...ys)+Math.max(...ys))/2;
-  const pad=60, k=zoom*Math.min((W-2*pad)/Math.max(30,Math.max(...xs)-Math.min(...xs)),(H-2*pad)/Math.max(30,Math.max(...ys)-Math.min(...ys)));
-  const X=p=>W/2+(p.x-cx)*k, Y=p=>H/2-(p.y-cy)*k;
+  const pad=60, k=zoom*Math.min((W-2*pad)/Math.max(30,Math.max(...xs)-Math.min(...xs)),(H-2*pad-50)/Math.max(30,Math.max(...ys)-Math.min(...ys)));
+  const X=p=>W/2+(p.x-cx)*k, Y=p=>H/2-25-(p.y-cy)*k;      // up a little: the buttons sit along the bottom
   tiles(o,X,Y,k,cx,cy,W,H);
   const ft=k/3.28084, step=[10,20,50,100,200,500,1000,2000,5000,10000,20000].find(s=>s*ft>=70)||50000, g=step*ft;
   let s='';
@@ -155,8 +170,11 @@ function plot(holes){
   for(const p of pts.slice().reverse()){ const t=kind(p.n), out=t==='away', c=color(p.n), r=t==='up'?23:18;
     if(t==='up') s+=`<circle class="beat" cx="${X(p)}" cy="${Y(p)}" r="34" fill="${c}" fill-opacity=".45"/>`;
     s+=`<circle cx="${X(p)}" cy="${Y(p)}" r="${r}" fill="${out?'#fff':c}" stroke="${out?c:'#fff'}" stroke-width="3" ${out?'stroke-dasharray="5 4"':''}/><text x="${X(p)}" y="${Y(p)+6}" text-anchor="middle" font-size="18" font-weight="700" fill="${out?c:'#fff'}">${label(p.n)}</text>`; }
+  for(const p of mates){ const x=X(p), y=Y(p), n=safe(nameOf(p.p));
+    s+=`<rect x="${x-17}" y="${y-17}" width="34" height="34" rx="7" fill="var(--pal)" stroke="#fff" stroke-width="3"/><text x="${x}" y="${y+6}" text-anchor="middle" font-size="18" font-weight="700" fill="#fff">${safe(nameOf(p.p).replace(/^X1 /,'')[0])}</text><text class="lab" x="${x}" y="${y+35}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--pal)">${n}</text>`; }
   over.innerHTML=s;
 }
+$('list').onclick=e=>{ const b=e.target.closest('[data-id]'); if(b) rename(b.dataset.id); };
 $('sat').onclick=()=>{ sat=!sat; try{ localStorage.setItem('sat',sat?'1':'0'); }catch(e){} draw(); };
 $('in').onclick=()=>{ zoom=Math.min(8,zoom*2); draw(); };
 $('out').onclick=()=>{ zoom=Math.max(1/64,zoom/2); draw(); };
@@ -166,6 +184,7 @@ function demo(){                                            // made-up spot; run
     v.setUint8(0,1);v.setUint8(1,i);v.setUint8(2,slot);v.setUint8(3,st);v.setUint8(4,batt);v.setUint8(5,lvl);v.setInt16(6,t,true);v.setInt32(8,Math.round(la*1e7),true);v.setInt32(12,Math.round(lo*1e7),true);v.setUint16(16,age,true); take(v); };
   const [la,lo]=at(-5,-30); me={lat:la,lon:lo,acc:5};
   rec(0,1,LIVE|HOLE|ARMED,88,0,-62,-60,20,140); rec(1,3,LIVE|HOLE|FLAG|ARMED,95,0,-58,35,48,4); rec(2,4,LIVE|HOLE|LOST,21,1,-70,70,-25,2000); rec(3,5,HOLE,0,0,0x7fff,-35,-50,0xffff);
+  { const v=new DataView(new ArrayBuffer(20)),[a,b]=at(85,-75); v.setUint8(0,3);v.setUint8(1,0);v.setUint16(4,0xDA7E,true);v.setInt32(8,Math.round(a*1e7),true);v.setInt32(12,Math.round(b*1e7),true);v.setUint16(16,130,true); take(v); }
   say('Demo, not your holes');
 }
 $('go').onclick=connect; $('demo').onclick=demo; addEventListener('resize',draw); setInterval(()=>{ if(nodes.size) draw(); },10000);
