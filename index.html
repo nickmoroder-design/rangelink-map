@@ -86,6 +86,7 @@ async function link(){
   c.addEventListener('characteristicvaluechanged',e=>take(e.target.value));
   say('Waiting for pairing. Accept the prompt if your phone or computer shows one'); await c.readValue();      // the read is what starts pairing on a new phone
   await c.startNotifications();
+  try{ await c.writeValueWithResponse(new Uint8Array(20)); }catch(e){}   // "send me everything": the X1 sent its list at connect, before this page was listening. Older X1 firmware refuses the write; it resends within 30 s anyway
   linked=true; draw();
 }
 function fail(e){ console.error(e); say('Not connected');
@@ -118,7 +119,8 @@ const safe=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self&&p.lat!==null); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
 
 function draw(){
-  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||a.slot-b.slot), holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self);
+  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||(kind(a)==='away')-(kind(b)==='away')||a.slot-b.slot),   // flags up top, off/lost/not heard at the bottom
+    holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self);
   const up=all.filter(n=>kind(n)==='up');
   $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(title).join(', '):'';
   if(linked) say('Connected'+(x1?', X1 battery '+x1.pct+'%':''));
