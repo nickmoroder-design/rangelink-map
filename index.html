@@ -103,9 +103,10 @@ function offset(a,b){ return {x:(b.lon-a.lon)*M*Math.cos(a.lat*rad), y:(b.lat-a.
 function away(n){ const h=here(); if(!h||n.lat===null) return null; const o=offset(h,n), m=Math.hypot(o.x,o.y), ft=m*3.28084;
   const dir=['N','NE','E','SE','S','SW','W','NW'][Math.round(((Math.atan2(o.x,o.y)/rad+360)%360)/45)%8];
   return {m,dir,text:ft<1000?Math.round(ft/5)*5+' ft':(ft/5280).toFixed(2)+' mi'}; }
-function kind(n){ return n.st&FLAG?(n.st&MUTED?'muted':'up'):(!(n.st&LIVE)||n.st&(LOST|OFF|ASIDE))?'away':'ok'; }
+const isUp=n=>n.st&FLAG&&!(n.st&ASIDE);   // set aside on the X1: it no longer alarms there, so it doesn't here
+function kind(n){ return isUp(n)?(n.st&MUTED?'muted':'up'):(!(n.st&LIVE)||n.st&(LOST|OFF|ASIDE))?'away':'ok'; }
 function color(n){ const k=kind(n); return k==='up'?['var(--strike)','var(--low)','var(--crit)'][n.lvl]||'var(--strike)':k==='muted'?'var(--muted)':k==='ok'?'var(--armed)':n.st&LOST&&!(n.st&(OFF|ASIDE))?'var(--crit)':'var(--dim)'; }
-function words(n){ return n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Armed':'Getting ready'; }
+function words(n){ return n.st&ASIDE?(n.st&FLAG?'Set aside, flag was up':'Set aside'):n.st&FLAG?(n.st&MUTED?'Flag up, muted':'Flag up'):!(n.st&LIVE)?'Saved hole, not heard yet':n.st&OFF?'Turned off':n.st&ASIDE?'Set aside':n.st&LOST?'Lost contact':n.st&ARMED?'Armed':'Getting ready'; }
 function since(t){ const s=Math.max(0,(Date.now()-t)/1000); return s<60?'just now':s<3600?Math.floor(s/60)+' min ago':Math.floor(s/3600)+' h ago'; }
 const label=n=>n.slot||'?';
 // Names live in this browser only: friends keyed by their X1's id, Sentries by network + number.
@@ -120,7 +121,7 @@ const safe=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const here=()=>{ if(me) return me; const p=[...people.values()].find(p=>p.self&&p.lat!==null); return p?{lat:p.lat,lon:p.lon,acc:0,old:p.heard}:null; };
 
 function draw(){
-  const all=[...nodes.values()].sort((a,b)=>(b.st&FLAG)-(a.st&FLAG)||(kind(a)==='away')-(kind(b)==='away')||a.slot-b.slot),   // flags up top, off/lost/not heard at the bottom
+  const all=[...nodes.values()].sort((a,b)=>isUp(b)-isUp(a)||(kind(a)==='away')-(kind(b)==='away')||a.slot-b.slot),   // flags up top, off/lost/not heard at the bottom
     holes=all.filter(n=>n.lat!==null), pals=[...people.values()].filter(p=>!p.self).sort((a,b)=>(a.off||a.lost)-(b.off||b.lost));   // switched-off / unheard X1s last
   const up=all.filter(n=>kind(n)==='up');
   $('alarm').hidden=!up.length; $('alarm').textContent=up.length?'Flag up: '+up.map(title).join(', '):'';
