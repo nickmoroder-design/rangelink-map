@@ -78,7 +78,7 @@ async function connect(){
     dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
     dev.addEventListener('gattserverdisconnected',()=>{ if(!linked) return; linked=false; say('Lost the X1. Reconnecting'); draw(); again(); });   // never got in = not paired: say so, don't hammer it
     nodes.clear(); people.clear(); me=null; x1=null;                        // drop any demo data
-    locate(); await link();
+    locate(); try{ await link(); }catch(e){ if(!e.dropped) throw e; say('Lost the X1. Reconnecting'); again(); }   // got in, then dropped: keep trying as after any drop. A refusal (not paired) still shows the pairing help
   }catch(e){ if(e.name!=='NotFoundError') fail(e); }
 }
 async function link(){
@@ -88,6 +88,7 @@ async function link(){
   say('Waiting for pairing. Accept the prompt if your phone or computer shows one'); await c.readValue();      // the read is what starts pairing on a new phone
   await c.startNotifications();
   try{ await c.writeValueWithResponse(new Uint8Array(20)); }catch(e){}   // "send me everything": the X1 sent its list at connect, before this page was listening. Older X1 firmware refuses the write; it resends within 30 s anyway
+  if(!dev.gatt.connected) throw Object.assign(new Error('dropped while connecting'),{dropped:true});   // AI check 11: a drop before this point fires no handler (linked was false); don't claim Connected, let the caller retry
   linked=true; draw();
 }
 function fail(e){ console.error(e); say('Not connected');
